@@ -31,6 +31,7 @@ from rich.table import Table
 import questionary
 
 from pipeline import stage6_upload
+from pipeline.config import get_collection_id
 
 console = Console()
 
@@ -138,8 +139,17 @@ def main():
         parent   = proj.get("parent", "").strip()
         name     = proj.get("project-name", "").strip()
 
-        if not parent or not name:
-            console.print(f"[red]Skipping project with missing 'parent' or 'project-name': {proj}[/red]")
+        house_type = proj.get("house-type", "").strip()
+
+        if not parent or not name or not house_type:
+            console.print(f"[red]Skipping project with missing 'parent', 'project-name', or 'house-type': {proj}[/red]")
+            any_error = True
+            continue
+
+        try:
+            collection_id = get_collection_id(house_type)
+        except KeyError as e:
+            console.print(f"[red]{e}[/red]")
             any_error = True
             continue
 
@@ -156,10 +166,11 @@ def main():
             continue
 
         projects_ready.append({
-            "parent":       parent,
-            "project-name": name,
-            "local_folder": local_folder,
-            "image_count":  len(images),
+            "parent":        parent,
+            "project-name":  name,
+            "collection_id": collection_id,
+            "local_folder":  local_folder,
+            "image_count":   len(images),
         })
 
     if any_error:
@@ -179,9 +190,10 @@ def main():
     if not checkpoint_pre_upload(projects_ready):
         sys.exit(0)
 
-    # Upload each project
+    # Upload each project then insert its collection item
     total_uploaded = 0
     total_skipped = 0
+    total_inserted = 0
     for proj in projects_ready:
         try:
             results = stage6_upload.upload_project(
@@ -191,15 +203,24 @@ def main():
             )
             if results:
                 total_uploaded += len(results)
+                item = stage6_upload.insert_collection_item(
+                    collection_id=proj["collection_id"],
+                    project_name=proj["project-name"],
+                    file_results=results,
+                )
+                if item:
+                    total_inserted += 1
             else:
                 total_skipped += 1
         except Exception as e:
-            console.print(f"[bold red]Error uploading '{proj['project-name']}': {e}[/bold red]")
+            console.print(f"[bold red]Error on '{proj['project-name']}': {e}[/bold red]")
             sys.exit(1)
 
     parts = []
     if total_uploaded:
         parts.append(f"{total_uploaded} image(s) uploaded")
+    if total_inserted:
+        parts.append(f"{total_inserted} collection item(s) created")
     if total_skipped:
         parts.append(f"{total_skipped} project(s) skipped (already exist)")
     console.print(f"\n[bold green]Done. {', '.join(parts) if parts else 'Nothing to do.'}[/bold green]")

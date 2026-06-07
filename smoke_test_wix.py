@@ -9,10 +9,11 @@ Tests the full flow that the pipeline will use:
   5. Clean up all created test resources
 
 Usage:
-    python smoke_test_wix.py                          # uses safe test folder names
+    python smoke_test_wix.py                                    # uses safe test folder names
     python smoke_test_wix.py --quarter "NEW Q2 2026" --project "5 Room Resale - 123 Hougang Ave 1"
-    python smoke_test_wix.py --skip-cleanup           # leave test folders in Media Manager for inspection
-    python smoke_test_wix.py --list-collections       # also list all CMS collection IDs (for reference)
+    python smoke_test_wix.py --skip-cleanup                     # leave test folders in Media Manager for inspection
+    python smoke_test_wix.py --list-collections                 # also list all CMS collection IDs (for reference)
+    python smoke_test_wix.py --inspect-collection 5Rooms        # print field names + sample item for a collection
 
 Requires .env with WIX_API_KEY, JESIGNS_SITE_ID set.
 """
@@ -22,6 +23,10 @@ import io
 import json
 import os
 import sys
+
+# Ensure Unicode output works on Windows terminals
+if hasattr(sys.stdout, "reconfigure"):
+    sys.stdout.reconfigure(encoding="utf-8", errors="replace")
 
 import requests
 from dotenv import load_dotenv
@@ -66,7 +71,7 @@ def _req(label: str, method: str, url: str, headers: dict,
             kwargs["params"] = params
         r = fn(url, **kwargs)
         ok = r.status_code < 300
-        print(f"  {'✓' if ok else '✗'} {r.status_code}  {label}")
+        print(f"  {'OK' if ok else 'XX'} {r.status_code}  {label}")
         if not ok:
             try:
                 err = r.json()
@@ -75,7 +80,7 @@ def _req(label: str, method: str, url: str, headers: dict,
                 print(f"         {r.text[:300].replace(chr(10), ' ')}")
         return r
     except Exception as e:
-        print(f"  ✗ ERROR  {label}: {e}")
+        print(f"  XX ERROR  {label}: {e}")
         return None
 
 
@@ -259,7 +264,7 @@ def _put_image(upload_url: str, jpeg_bytes: bytes) -> dict | None:
     if not r or r.status_code not in (200, 201):
         return None
     data = r.json()
-    print(f"         Full response:\n{json.dumps(data, indent=2)[:800]}")
+    print(f"         Full response:\n{json.dumps(data, indent=2)[:2000]}")
     file_info = data.get("file") or data.get("fileInfo") or data
     return file_info
 
@@ -293,6 +298,45 @@ def _delete_file(file_id: str) -> bool:
         SITE_HEADERS,
     )
     return r2 is not None and r2.status_code in (200, 204)
+
+
+# ── Check 3 (optional): inspect a collection's schema + sample item ───────────
+
+def inspect_collection(collection_id: str) -> None:
+    print(f"\n=== Inspect collection: {collection_id} ===")
+
+    # Schema — field names and types
+    r = _req(
+        f"GET /wix-data/v2/collections/{collection_id}",
+        "GET",
+        f"https://www.wixapis.com/wix-data/v2/collections/{collection_id}",
+        SITE_HEADERS,
+    )
+    if r and r.status_code == 200:
+        col = r.json().get("collection") or r.json()
+        fields = col.get("fields", [])
+        if fields:
+            print(f"  Fields ({len(fields)}):")
+            for f in fields:
+                print(f"    key={f.get('key') or f.get('id')!r:30s}  type={f.get('type','?'):20s}  displayName={f.get('displayName','')!r}")
+        else:
+            print(f"  Full response: {json.dumps(col, indent=2)[:600]}")
+
+    # Sample item — shows the real data shape stored in the collection
+    r2 = _req(
+        f"POST /wix-data/v2/items/query (collection={collection_id})",
+        "POST",
+        "https://www.wixapis.com/wix-data/v2/items/query",
+        SITE_HEADERS,
+        {"dataCollectionId": collection_id, "query": {"paging": {"limit": 1}}},
+    )
+    if r2 and r2.status_code == 200:
+        items = r2.json().get("dataItems", [])
+        if items:
+            print(f"\n  Sample item data keys: {list((items[0].get('data') or {}).keys())}")
+            print(f"  Sample item (truncated):\n{json.dumps(items[0], indent=2)[:1200]}")
+        else:
+            print("  (collection is empty — no sample item available)")
 
 
 # ── Main upload cycle ─────────────────────────────────────────────────────────
@@ -348,7 +392,7 @@ def check_folder_upload_cycle(quarter_name: str, project_name: str, skip_cleanup
     if parent_id and parent_id != project_id:
         print(f"  ⚠ File landed in '{parent_id}' not '{project_id}' — parentFolderId param may be ignored")
     else:
-        print(f"  ✓ File is in the correct project folder")
+        print(f"  OK File is in the correct project folder")
 
     created_file_id = file_id
 
@@ -385,6 +429,8 @@ def main():
                         help="Leave test folders in Media Manager for inspection")
     parser.add_argument("--list-collections", action="store_true",
                         help="Also print all CMS collection IDs")
+    parser.add_argument("--inspect-collection", metavar="ID",
+                        help="Print field names and a sample item for a collection (e.g. 5Rooms)")
     args = parser.parse_args()
 
     print("Wix API Smoke Test — Folder Upload")
@@ -396,6 +442,9 @@ def main():
 
     if args.list_collections:
         list_collections()
+
+    if args.inspect_collection:
+        inspect_collection(args.inspect_collection)
 
     upload_ok  = check_folder_upload_cycle(args.quarter, args.project, args.skip_cleanup)
 

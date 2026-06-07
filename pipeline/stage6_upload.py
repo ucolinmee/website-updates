@@ -15,14 +15,18 @@ Confirmed working API shapes (from smoke testing):
 
 import time
 from pathlib import Path
+from urllib.parse import quote
 
 import requests
 from rich.console import Console
 from rich.progress import BarColumn, Progress, SpinnerColumn, TaskProgressColumn, TextColumn
 
 from pipeline.config import (
+    COLLECTION_GALLERY_FIELD,
+    COLLECTION_TITLE_FIELD,
     UPLOAD_RATE_LIMIT_SLEEP,
     WIX_API_KEY,
+    WIX_DATA_ITEMS_ENDPOINT,
     WIX_FOLDERS_ENDPOINT,
     WIX_SITE_ID,
     WIX_UPLOAD_URL_ENDPOINT,
@@ -179,11 +183,14 @@ def upload_project(
             upload_url = _generate_upload_url(img_path.name, mime, project_id)
             file_info = _put_image(upload_url, img_path)
 
+            media_img = (file_info.get("media") or {}).get("image", {}).get("image", {})
             results.append({
                 "filename": img_path.name,
                 "file_id": file_info.get("id"),
                 "url": file_info.get("url"),
                 "parent_folder_id": file_info.get("parentFolderId"),
+                "width": media_img.get("width"),
+                "height": media_img.get("height"),
             })
 
             progress.advance(task)
@@ -191,3 +198,85 @@ def upload_project(
 
     console.print(f"  [green]Done. {len(results)} image(s) uploaded to '{project_name}'[/green]")
     return results
+
+
+# ── Collection insert ─────────────────────────────────────────────────────────
+
+def _build_gallery_items(file_results: list[dict]) -> list[dict]:
+    """Build gallery items in wix:image:// format with dimensions for MEDIA_GALLERY fields."""
+    items = []
+    for r in sorted(file_results, key=lambda x: x["filename"]):
+        file_id = r.get("file_id", "")
+        filename = r.get("filename", "")
+        width = r.get("width")
+        height = r.get("height")
+        if file_id:
+            encoded = quote(filename, safe=".-_~")
+            src = f"wix:image://v1/{file_id}/{encoded}"
+            if width and height:
+                src += f"#originWidth={width}&originHeight={height}"
+            items.append({
+                "type": "image",
+                "src": src,
+                "title": "Test Title",
+                "description": "Test Description",
+            })
+    return items
+
+
+def _find_collection_item(collection_id: str, title: str) -> str | None:
+    r = requests.post(
+        WIX_DATA_ITEMS_ENDPOINT + "/query",
+        headers=_site_headers(),
+        json={
+            "dataCollectionId": collection_id,
+            "query": {"filter": {COLLECTION_TITLE_FIELD: {"$eq": title}}},
+        },
+        timeout=15,
+    )
+    if r.status_code != 200:
+        return None
+    items = r.json().get("dataItems", [])
+    return items[0].get("id") if items else None
+
+
+def insert_collection_item(
+    collection_id: str,
+    project_name: str,
+    file_results: list[dict],
+) -> dict:
+    """
+    Insert one item into a Wix Data Collection for this project.
+    Skips if an item with the same title already exists (idempotent).
+    Returns the inserted dataItem dict, or {} if skipped.
+    """
+    existing = _find_collection_item(collection_id, project_name)
+    if existing:
+        console.print(f"  [yellow]Collection item already exists — skipping ({existing})[/yellow]")
+        return {}
+
+    gallery = _build_gallery_items(file_results)
+
+    r = requests.post(
+        WIX_DATA_ITEMS_ENDPOINT,
+        headers=_site_headers(),
+        json={
+            "dataCollectionId": collection_id,
+            "dataItem": {
+                "data": {
+                    COLLECTION_TITLE_FIELD:   project_name,
+                    COLLECTION_GALLERY_FIELD: gallery,
+                }
+            },
+        },
+        timeout=15,
+    )
+    if not r.ok:
+        try:
+            console.print(f"  [red]Insert error body: {r.json()}[/red]")
+        except Exception:
+            console.print(f"  [red]Insert error body: {r.text[:500]}[/red]")
+    r.raise_for_status()
+    item = r.json().get("dataItem") or r.json()
+    console.print(f"  [green]Collection item created: {item.get('id')}[/green]")
+    return item

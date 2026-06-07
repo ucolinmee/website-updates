@@ -142,4 +142,10 @@ COVER_CANDIDATE_COUNT: int = 10
 UPLOAD_RATE_LIMIT_SLEEP: float = 0.1
 
 WIX_UPLOAD_URL_ENDPOINT = "https://www.wixapis.com/site-media/v1/files/generate-upload-url"
-WIX_FOLDERS_ENDPOINT = "https://www.wixapis.com/site-media/v1/folders"
+WIX_FOLDERS_ENDPOINT    = "https://www.wixapis.com/site-media/v1/folders"
+WIX_DATA_ITEMS_ENDPOINT = "https://www.wixapis.com/wix-data/v2/items"
+
+# API field keys for the portfolio collections.
+# Verify with: python smoke_test_wix.py --inspect-collection 5Rooms
+COLLECTION_TITLE_FIELD   = "title"    # key for the "Name" column
+COLLECTION_GALLERY_FIELD = "gallery"  # key for the gallery column
