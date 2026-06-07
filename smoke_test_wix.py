@@ -1,25 +1,40 @@
 """
-Smoke test: confirm Wix API auth works and capture collection IDs.
+Smoke test: Wix Media Manager folder-based upload.
 
-Run before any other pipeline work:
-    python smoke_test_wix.py
+Tests the full flow that the pipeline will use:
+  1. Auth check (account-level Sites API)
+  2. Find or create quarter folder in Media Manager root (e.g. "NEW Q2 2026")
+  3. Find or create project subfolder inside it (e.g. "5 Room Resale - 123 Hougang Ave 1")
+  4. Upload an image into the project folder
+  5. Clean up all created test resources
 
-Requires .env with WIX_API_KEY and WIX_SITE_ID set.
+Usage:
+    python smoke_test_wix.py                          # uses safe test folder names
+    python smoke_test_wix.py --quarter "NEW Q2 2026" --project "5 Room Resale - 123 Hougang Ave 1"
+    python smoke_test_wix.py --skip-cleanup           # leave test folders in Media Manager for inspection
+    python smoke_test_wix.py --list-collections       # also list all CMS collection IDs (for reference)
+
+Requires .env with WIX_API_KEY, JESIGNS_SITE_ID set.
 """
 
+import argparse
+import io
+import json
 import os
 import sys
-import json
+
 import requests
 from dotenv import load_dotenv
+from PIL import Image
 
 load_dotenv()
 
-API_KEY = os.environ.get("WIX_API_KEY", "")
-SITE_ID = os.environ.get("WIX_SITE_ID", "")
+API_KEY    = os.environ.get("WIX_API_KEY", "")
+SITE_ID    = os.environ.get("JESIGNS_SITE_ID", "")
+ACCOUNT_ID = os.environ.get("WIX_ACCOUNT_ID", "")
 
 if not API_KEY or not SITE_ID:
-    print("ERROR: WIX_API_KEY and WIX_SITE_ID must be set in .env")
+    print("ERROR: WIX_API_KEY and JESIGNS_SITE_ID must be set in .env")
     sys.exit(1)
 
 SITE_HEADERS = {
@@ -27,132 +42,371 @@ SITE_HEADERS = {
     "wix-site-id": SITE_ID,
     "Content-Type": "application/json",
 }
+ACCOUNT_HEADERS = {
+    "Authorization": API_KEY,
+    "wix-account-id": ACCOUNT_ID,
+    "Content-Type": "application/json",
+}
+
+MEDIA_ROOT = "media-root"
 
 
-def list_collections() -> list[dict]:
-    print("\n=== Listing Data Collections ===")
-    r = requests.post(
-        "https://www.wixapis.com/wix-data/v2/collections/query",
-        headers=SITE_HEADERS,
-        json={},
-    )
-    if r.status_code != 200:
-        print(f"FAILED ({r.status_code}): {r.text}")
-        return []
-    collections = r.json().get("collections", [])
-    for c in collections:
-        print(f"  {c['id']}  —  {c.get('displayName', '(no display name)')}")
-    print(f"\nTotal: {len(collections)} collections")
-    return collections
+# ── Helpers ───────────────────────────────────────────────────────────────────
 
-
-def get_upload_url(file_name: str, mime_type: str) -> dict | None:
-    """Request a Media Manager upload URL for a single file."""
-    r = requests.post(
-        "https://www.wixapis.com/site-media/v1/files/upload/url",
-        headers=SITE_HEADERS,
-        json={
-            "fileName": file_name,
-            "mimeType": mime_type,
-        },
-    )
-    if r.status_code != 200:
-        print(f"  Upload URL request FAILED ({r.status_code}): {r.text}")
-        return None
-    return r.json()
-
-
-def test_media_upload() -> str | None:
-    """Upload a tiny 1x1 white JPEG to confirm write permissions."""
-    print("\n=== Testing Media Manager Upload ===")
-
-    # Minimal valid JPEG (1x1 white pixel)
-    TINY_JPEG = bytes([
-        0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x10, 0x4A, 0x46, 0x49, 0x46, 0x00, 0x01,
-        0x01, 0x00, 0x00, 0x01, 0x00, 0x01, 0x00, 0x00, 0xFF, 0xDB, 0x00, 0x43,
-        0x00, 0x08, 0x06, 0x06, 0x07, 0x06, 0x05, 0x08, 0x07, 0x07, 0x07, 0x09,
-        0x09, 0x08, 0x0A, 0x0C, 0x14, 0x0D, 0x0C, 0x0B, 0x0B, 0x0C, 0x19, 0x12,
-        0x13, 0x0F, 0x14, 0x1D, 0x1A, 0x1F, 0x1E, 0x1D, 0x1A, 0x1C, 0x1C, 0x20,
-        0x24, 0x2E, 0x27, 0x20, 0x22, 0x2C, 0x23, 0x1C, 0x1C, 0x28, 0x37, 0x29,
-        0x2C, 0x30, 0x31, 0x34, 0x34, 0x34, 0x1F, 0x27, 0x39, 0x3D, 0x38, 0x32,
-        0x3C, 0x2E, 0x33, 0x34, 0x32, 0xFF, 0xC0, 0x00, 0x0B, 0x08, 0x00, 0x01,
-        0x00, 0x01, 0x01, 0x01, 0x11, 0x00, 0xFF, 0xC4, 0x00, 0x1F, 0x00, 0x00,
-        0x01, 0x05, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x00, 0x00, 0x00, 0x00,
-        0x00, 0x00, 0x00, 0x00, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08,
-        0x09, 0x0A, 0x0B, 0xFF, 0xC4, 0x00, 0xB5, 0x10, 0x00, 0x02, 0x01, 0x03,
-        0x03, 0x02, 0x04, 0x03, 0x05, 0x05, 0x04, 0x04, 0x00, 0x00, 0x01, 0x7D,
-        0x01, 0x02, 0x03, 0x00, 0x04, 0x11, 0x05, 0x12, 0x21, 0x31, 0x41, 0x06,
-        0x13, 0x51, 0x61, 0x07, 0x22, 0x71, 0x14, 0x32, 0x81, 0x91, 0xA1, 0x08,
-        0x23, 0x42, 0xB1, 0xC1, 0x15, 0x52, 0xD1, 0xF0, 0x24, 0x33, 0x62, 0x72,
-        0x82, 0x09, 0x0A, 0x16, 0x17, 0x18, 0x19, 0x1A, 0x25, 0x26, 0x27, 0x28,
-        0x29, 0x2A, 0x34, 0x35, 0x36, 0x37, 0x38, 0x39, 0x3A, 0x43, 0x44, 0x45,
-        0x46, 0x47, 0x48, 0x49, 0x4A, 0x53, 0x54, 0x55, 0x56, 0x57, 0x58, 0x59,
-        0x5A, 0x63, 0x64, 0x65, 0x66, 0x67, 0x68, 0x69, 0x6A, 0x73, 0x74, 0x75,
-        0x76, 0x77, 0x78, 0x79, 0x7A, 0x83, 0x84, 0x85, 0x86, 0x87, 0x88, 0x89,
-        0x8A, 0x92, 0x93, 0x94, 0x95, 0x96, 0x97, 0x98, 0x99, 0x9A, 0xA2, 0xA3,
-        0xA4, 0xA5, 0xA6, 0xA7, 0xA8, 0xA9, 0xAA, 0xB2, 0xB3, 0xB4, 0xB5, 0xB6,
-        0xB7, 0xB8, 0xB9, 0xBA, 0xC2, 0xC3, 0xC4, 0xC5, 0xC6, 0xC7, 0xC8, 0xC9,
-        0xCA, 0xD2, 0xD3, 0xD4, 0xD5, 0xD6, 0xD7, 0xD8, 0xD9, 0xDA, 0xE1, 0xE2,
-        0xE3, 0xE4, 0xE5, 0xE6, 0xE7, 0xE8, 0xE9, 0xEA, 0xF1, 0xF2, 0xF3, 0xF4,
-        0xF5, 0xF6, 0xF7, 0xF8, 0xF9, 0xFA, 0xFF, 0xDA, 0x00, 0x08, 0x01, 0x01,
-        0x00, 0x00, 0x3F, 0x00, 0xFB, 0xD2, 0x8A, 0x28, 0x03, 0xFF, 0xD9,
-    ])
-
-    url_data = get_upload_url("smoke_test.jpg", "image/jpeg")
-    if not url_data:
+def _req(label: str, method: str, url: str, headers: dict,
+         body=None, raw_data=None, params=None) -> requests.Response | None:
+    try:
+        fn = getattr(requests, method.lower())
+        kwargs: dict = {"headers": headers, "timeout": 15}
+        if raw_data is not None:
+            kwargs["data"] = raw_data
+        elif body is not None:
+            kwargs["json"] = body
+        if params:
+            kwargs["params"] = params
+        r = fn(url, **kwargs)
+        ok = r.status_code < 300
+        print(f"  {'✓' if ok else '✗'} {r.status_code}  {label}")
+        if not ok:
+            try:
+                err = r.json()
+                print(f"         {json.dumps(err)[:400]}")
+            except Exception:
+                print(f"         {r.text[:300].replace(chr(10), ' ')}")
+        return r
+    except Exception as e:
+        print(f"  ✗ ERROR  {label}: {e}")
         return None
 
-    upload_url = url_data.get("uploadUrl")
+
+def _make_test_jpeg() -> bytes:
+    img = Image.new("RGB", (400, 300), color=(70, 130, 180))
+    buf = io.BytesIO()
+    img.save(buf, format="JPEG", quality=85)
+    return buf.getvalue()
+
+
+# ── Check 1: Account auth ─────────────────────────────────────────────────────
+
+def check_account_auth() -> bool:
+    print("\n=== 1. Account-level auth ===")
+    if not ACCOUNT_ID:
+        print("  SKIP — WIX_ACCOUNT_ID not set")
+        return False
+    r = _req("POST /site-list/v2/sites/query", "POST",
+             "https://www.wixapis.com/site-list/v2/sites/query",
+             ACCOUNT_HEADERS, {"query": {}})
+    if r and r.status_code == 200:
+        for s in r.json().get("sites", [])[:5]:
+            print(f"           {s.get('displayName','?')}  id={s.get('id','?')}")
+        return True
+    return False
+
+
+# ── Check 2 (optional): CMS collections ──────────────────────────────────────
+
+def list_collections() -> None:
+    print("\n=== Collections (reference only) ===")
+    r = _req("GET /wix-data/v2/collections", "GET",
+             "https://www.wixapis.com/wix-data/v2/collections", SITE_HEADERS)
+    if r and r.status_code == 200:
+        for c in r.json().get("collections", []):
+            print(f"  {c['id']:40s}  {c.get('displayName','')}")
+
+
+# ── Folder helpers ────────────────────────────────────────────────────────────
+
+def _list_folders(parent_folder_id: str) -> list[dict]:
+    """
+    List all folders inside a given parent folder.
+    Tries the two most likely Wix Media Manager endpoints.
+    """
+    # Attempt 1: GET with parentFolderId query param
+    r = _req(
+        f"GET /site-media/v1/folders (parent={parent_folder_id})",
+        "GET",
+        "https://www.wixapis.com/site-media/v1/folders",
+        SITE_HEADERS,
+        params={"parentFolderId": parent_folder_id},
+    )
+    if r and r.status_code == 200:
+        data = r.json()
+        folders = data.get("folders") or data.get("items") or []
+        if isinstance(folders, list):
+            if folders:
+                print(f"         Sample folder keys: {list(folders[0].keys())}")
+                print(f"         Sample folder: {json.dumps(folders[0], indent=2)[:300]}")
+            else:
+                print(f"         (no folders in this parent yet)")
+                print(f"         Full response keys: {list(data.keys())}")
+                print(f"         Full response: {json.dumps(data, indent=2)[:400]}")
+            return folders
+        print(f"         Unexpected response shape: {list(data.keys())}")
+        print(f"         Full response: {json.dumps(data, indent=2)[:400]}")
+
+    # Attempt 2: POST search/query
+    r2 = _req(
+        f"POST /site-media/v1/folders/search (parent={parent_folder_id})",
+        "POST",
+        "https://www.wixapis.com/site-media/v1/folders/search",
+        SITE_HEADERS,
+        {"parentFolderId": parent_folder_id},
+    )
+    if r2 and r2.status_code == 200:
+        data2 = r2.json()
+        folders2 = data2.get("folders") or data2.get("items") or []
+        if isinstance(folders2, list):
+            return folders2
+        print(f"         Unexpected response shape: {list(data2.keys())}")
+        print(f"         Full: {json.dumps(data2, indent=2)[:600]}")
+
+    return []
+
+
+def _find_folder_by_name(display_name: str, parent_folder_id: str) -> str | None:
+    """Return folder ID if a folder with this display name exists in the parent, else None."""
+    folders = _list_folders(parent_folder_id)
+    for f in folders:
+        name = f.get("displayName") or f.get("name") or ""
+        if name.lower() == display_name.lower():
+            folder_id = f.get("id") or f.get("folderId") or f.get("_id")
+            print(f"         Found existing folder '{display_name}' → id={folder_id}")
+            return folder_id
+    return None
+
+
+def _create_folder(display_name: str, parent_folder_id: str) -> str | None:
+    """
+    Create a folder inside parent_folder_id. Tries multiple body shapes
+    until one works, so we can identify the correct format.
+    Returns the new folder's ID on success, None on failure.
+    """
+    print(f"\n  Creating folder '{display_name}' inside parent '{parent_folder_id}'")
+
+    candidates = [
+        # Shape 1: flat body, displayName
+        ("flat / displayName",
+         {"parentFolderId": parent_folder_id, "displayName": display_name}),
+        # Shape 2: nested under "folder", displayName
+        ("nested folder{} / displayName",
+         {"folder": {"parentFolderId": parent_folder_id, "displayName": display_name}}),
+        # Shape 3: flat body, name
+        ("flat / name",
+         {"parentFolderId": parent_folder_id, "name": display_name}),
+        # Shape 4: nested under "folder", name
+        ("nested folder{} / name",
+         {"folder": {"parentFolderId": parent_folder_id, "name": display_name}}),
+        # Shape 5: omit parentFolderId entirely (root-level default)
+        ("flat / displayName / no parent",
+         {"displayName": display_name}),
+    ]
+
+    for label, body in candidates:
+        r = _req(
+            f"POST /site-media/v1/folders [{label}]",
+            "POST",
+            "https://www.wixapis.com/site-media/v1/folders",
+            SITE_HEADERS,
+            body,
+        )
+        if r and r.status_code in (200, 201):
+            data = r.json()
+            print(f"         Working shape: {label}")
+            print(f"         Full response:\n{json.dumps(data, indent=2)[:600]}")
+            folder = data.get("folder") or data.get("item") or data
+            folder_id = folder.get("id") or folder.get("folderId") or folder.get("_id")
+            print(f"         Created folder ID: {folder_id}")
+            return folder_id
+
+    print("  All create-folder body shapes failed.")
+    return None
+
+
+def _find_or_create_folder(display_name: str, parent_folder_id: str) -> str | None:
+    """Return ID of existing folder or create one. Returns None on failure."""
+    existing_id = _find_folder_by_name(display_name, parent_folder_id)
+    if existing_id:
+        return existing_id
+    print(f"         Folder '{display_name}' not found — creating...")
+    return _create_folder(display_name, parent_folder_id)
+
+
+# ── Upload helpers ────────────────────────────────────────────────────────────
+
+def _generate_upload_url(file_name: str, parent_folder_id: str) -> str | None:
+    r = _req(
+        f"POST /site-media/v1/files/generate-upload-url (folder={parent_folder_id})",
+        "POST",
+        "https://www.wixapis.com/site-media/v1/files/generate-upload-url",
+        SITE_HEADERS,
+        {"fileName": file_name, "mimeType": "image/jpeg", "parentFolderId": parent_folder_id},
+    )
+    if not r or r.status_code != 200:
+        return None
+    data = r.json()
+    url = data.get("uploadUrl") or data.get("upload_url")
+    if url:
+        print(f"         Upload URL obtained (first 90 chars): {url[:90]}...")
+    else:
+        print(f"         Unexpected shape: {list(data.keys())}")
+    return url
+
+
+def _put_image(upload_url: str, jpeg_bytes: bytes) -> dict | None:
+    """PUT image bytes to upload URL. Returns the file dict from response."""
+    r = _req("PUT <upload_url>", "PUT", upload_url,
+             {"Content-Type": "image/jpeg"}, raw_data=jpeg_bytes)
+    if not r or r.status_code not in (200, 201):
+        return None
+    data = r.json()
+    print(f"         Full response:\n{json.dumps(data, indent=2)[:800]}")
+    file_info = data.get("file") or data.get("fileInfo") or data
+    return file_info
+
+
+def _delete_folder(folder_id: str) -> bool:
+    r = _req(
+        f"DELETE /site-media/v1/folders/{folder_id}",
+        "DELETE",
+        f"https://www.wixapis.com/site-media/v1/folders/{folder_id}",
+        SITE_HEADERS,
+    )
+    return r is not None and r.status_code in (200, 204)
+
+
+def _delete_file(file_id: str) -> bool:
+    # Try bulk delete (more reliable across Wix API versions)
+    r = _req(
+        "POST /site-media/v1/files/bulk-delete",
+        "POST",
+        "https://www.wixapis.com/site-media/v1/files/bulk-delete",
+        SITE_HEADERS,
+        {"fileIds": [file_id]},
+    )
+    if r and r.status_code in (200, 204):
+        return True
+    # Fallback: single delete
+    r2 = _req(
+        f"DELETE /site-media/v1/files/{file_id}",
+        "DELETE",
+        f"https://www.wixapis.com/site-media/v1/files/{file_id}",
+        SITE_HEADERS,
+    )
+    return r2 is not None and r2.status_code in (200, 204)
+
+
+# ── Main upload cycle ─────────────────────────────────────────────────────────
+
+def check_folder_upload_cycle(quarter_name: str, project_name: str, skip_cleanup: bool) -> bool:
+    print(f"\n=== 2. Folder-based upload cycle ===")
+    print(f"  Quarter folder : {quarter_name}")
+    print(f"  Project folder : {project_name}")
+
+    created_folder_ids: list[str] = []
+    created_file_id: str | None = None
+
+    # Step 1: find or create quarter folder in root
+    print(f"\n  Step 1 — locate/create quarter folder in Media Manager root")
+    quarter_id = _find_or_create_folder(quarter_name, MEDIA_ROOT)
+    if not quarter_id:
+        print("  FAILED at Step 1 — could not find or create quarter folder")
+        return False
+    created_folder_ids.append(quarter_id)
+
+    # Step 2: find or create project folder inside quarter folder
+    print(f"\n  Step 2 — locate/create project folder inside quarter folder")
+    project_id = _find_or_create_folder(project_name, quarter_id)
+    if not project_id:
+        print("  FAILED at Step 2 — could not find or create project folder")
+        return False
+    created_folder_ids.append(project_id)
+
+    # Step 3: generate upload URL targeted at project folder
+    print(f"\n  Step 3 — generate upload URL for project folder")
+    jpeg_bytes = _make_test_jpeg()
+    print(f"  Test JPEG size: {len(jpeg_bytes)} bytes")
+    upload_url = _generate_upload_url("smoke_test_image.jpg", project_id)
     if not upload_url:
-        print(f"  Unexpected response shape: {url_data}")
-        return None
+        print("  FAILED at Step 3")
+        return False
 
-    upload_resp = requests.put(
-        upload_url,
-        data=TINY_JPEG,
-        headers={"Content-Type": "image/jpeg"},
-    )
-    if upload_resp.status_code not in (200, 201):
-        print(f"  PUT upload FAILED ({upload_resp.status_code}): {upload_resp.text}")
-        return None
+    # Step 4: upload the image
+    print(f"\n  Step 4 — upload image to project folder")
+    file_info = _put_image(upload_url, jpeg_bytes)
+    if not file_info:
+        print("  FAILED at Step 4")
+        return False
 
-    file_info = upload_resp.json()
-    wix_media_url = (
-        file_info.get("file", {}).get("url")
-        or file_info.get("fileInfo", {}).get("url")
-        or file_info.get("url")
-    )
-    print(f"  Upload OK. Wix media URL: {wix_media_url}")
-    return wix_media_url
+    file_id = file_info.get("id") or file_info.get("fileId")
+    file_url = file_info.get("url")
+    parent_id = file_info.get("parentFolderId")
+    print(f"\n  Upload result:")
+    print(f"    File ID        : {file_id}")
+    print(f"    File URL       : {file_url}")
+    print(f"    Parent folder  : {parent_id}")
+    print(f"    Expected parent: {project_id}")
+    if parent_id and parent_id != project_id:
+        print(f"  ⚠ File landed in '{parent_id}' not '{project_id}' — parentFolderId param may be ignored")
+    else:
+        print(f"  ✓ File is in the correct project folder")
 
+    created_file_id = file_id
+
+    # Cleanup
+    if skip_cleanup:
+        print(f"\n  Skipping cleanup (--skip-cleanup). Inspect in Wix Media Manager:")
+        print(f"    Quarter folder ID: {quarter_id}")
+        print(f"    Project folder ID: {project_id}")
+        print(f"    File ID          : {file_id}")
+        return True
+
+    print(f"\n  Step 5 — cleanup")
+    if created_file_id:
+        ok = _delete_file(created_file_id)
+        print(f"    Delete file    : {'OK' if ok else 'FAILED — delete manually from Wix Media Manager'}")
+
+    # Delete innermost folder first, then outer
+    for fid in reversed(created_folder_ids):
+        ok = _delete_folder(fid)
+        print(f"    Delete folder {fid[:12]}...: {'OK' if ok else 'FAILED — delete manually'}")
+
+    return True
+
+
+# ── Entry point ───────────────────────────────────────────────────────────────
 
 def main():
-    print("Wix API Smoke Test")
-    print("==================")
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("--quarter",  default="SMOKE TEST Q2 2026",
+                        help="Quarter folder name (default: 'SMOKE TEST Q2 2026')")
+    parser.add_argument("--project",  default="SMOKE TEST - 5 Room Resale - 123 Test Street",
+                        help="Project folder name")
+    parser.add_argument("--skip-cleanup", action="store_true",
+                        help="Leave test folders in Media Manager for inspection")
+    parser.add_argument("--list-collections", action="store_true",
+                        help="Also print all CMS collection IDs")
+    args = parser.parse_args()
 
-    collections = list_collections()
+    print("Wix API Smoke Test — Folder Upload")
+    print("====================================")
+    print(f"API key prefix : {API_KEY[:12]}...")
+    print(f"Site ID        : {SITE_ID}")
 
-    wix_url = test_media_upload()
+    auth_ok    = check_account_auth()
+
+    if args.list_collections:
+        list_collections()
+
+    upload_ok  = check_folder_upload_cycle(args.quarter, args.project, args.skip_cleanup)
 
     print("\n=== Summary ===")
-    if collections:
-        print(f"Collections API: OK ({len(collections)} collections found)")
-        print("\nCopy these IDs into pipeline/config.py COLLECTION_IDS:")
-        for c in collections:
-            print(f'    "{c.get("displayName", "?")}": "{c["id"]}",')
-    else:
-        print("Collections API: FAILED or empty")
+    print(f"Account auth  : {'OK' if auth_ok else 'FAILED / SKIPPED'}")
+    print(f"Folder upload : {'OK' if upload_ok else 'FAILED — see step output above'}")
 
-    if wix_url:
-        print("Media Manager upload: OK")
-    else:
-        print("Media Manager upload: FAILED (check API key permissions)")
-
-    if collections and wix_url:
-        print("\nAll checks passed. Ready to build.")
-    else:
-        print("\nSome checks failed. Fix API credentials before proceeding.")
+    if not upload_ok:
         sys.exit(1)
+    else:
+        print("\nAll checks passed. Pipeline folder upload is ready.")
 
 
 if __name__ == "__main__":

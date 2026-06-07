@@ -1,20 +1,23 @@
 """
-Wix Portfolio Automation — CLI orchestrator.
+Wix Portfolio Automation — upload images from a local folder to Wix Media Manager.
 
 Usage:
-    python main.py --batch "Q2'26 Updates" --messages messages.txt
-    python main.py --batch "Q2'26 Updates" --messages messages.txt --start-from 3
+    python main.py --input projects.json
+    python main.py --input projects.json --dry-run   # show what will be uploaded, no writes
 
-Stages:
-    1  ingest    WhatsApp message → structured job list (LLM)
-    2  fetch     Google Drive download
-    3  filter    Perceptual dedup + vision filter
-    4  process   Compress + sequential rename
-    5  cover     LLM cover image ranking + human pick
-    6  upload    Wix Media Manager + Data Collections upload
+Input JSON format (create one per batch):
+    {
+      "projects": [
+        {
+          "parent":       "NEW Q2 2026",
+          "project-name": "5 Room Resale - 123 Abc Street",
+          "upload-from":  "C:/Users/Colin/Downloads/Q2'26 Updates/5 Room Resale - 123 Abc Street"
+        }
+      ]
+    }
 
-Use --start-from <N> to resume from a specific stage using sidecar JSON files
-that were written in a previous run.
+Wix folder structure created:
+    <parent> / <project-name> / <images>
 """
 
 import argparse
@@ -23,177 +26,183 @@ import sys
 from pathlib import Path
 
 from rich.console import Console
+from rich.table import Table
 
-from pipeline import (
-    stage1_ingest,
-    stage2_fetch,
-    stage3_filter,
-    stage4_process,
-    stage5_cover,
-    stage6_upload,
-    hitl,
-)
+import questionary
+
+from pipeline import stage6_upload
 
 console = Console()
 
-DATA_ROOT = "data"
+SUPPORTED_EXTENSIONS = {".jpg", ".jpeg", ".png", ".heic", ".webp"}
 
 
-def load_sidecar(batch_dir: Path, name: str) -> dict | list:
-    path = batch_dir / name
+def resolve_path(raw: str) -> Path:
+    """
+    Resolve a local path that may be a Windows path (C:/...) or POSIX path.
+    When running under WSL, converts C:/... to /mnt/c/... automatically.
+    """
+    p = Path(raw)
+    if p.exists():
+        return p
+
+    # Convert Windows drive path to WSL mount path
+    if len(raw) >= 3 and raw[1] == ":" and raw[2] in ("/", "\\"):
+        drive = raw[0].lower()
+        rest = raw[3:].replace("\\", "/")
+        wsl = Path(f"/mnt/{drive}/{rest}")
+        if wsl.exists():
+            return wsl
+
+    raise FileNotFoundError(
+        f"upload-from path not found: {raw!r}\n"
+        f"  Tried: {p}\n"
+        f"  If running under WSL, ensure the Windows drive is mounted at /mnt/<drive>/"
+    )
+
+
+def load_projects(input_path: str) -> list[dict]:
+    path = Path(input_path)
     if not path.exists():
-        console.print(f"[bold red]Sidecar not found: {path}[/bold red]")
-        console.print("Run from an earlier stage to generate it.")
+        console.print(f"[bold red]Input file not found: {input_path}[/bold red]")
         sys.exit(1)
     with open(path, encoding="utf-8") as f:
-        return json.load(f)
+        data = json.load(f)
+    projects = data.get("projects", [])
+    if not projects:
+        console.print("[bold red]No projects found in input JSON.[/bold red]")
+        sys.exit(1)
+    return projects
 
 
-def save_sidecar(batch_dir: Path, name: str, data: dict | list) -> None:
-    batch_dir.mkdir(parents=True, exist_ok=True)
-    path = batch_dir / name
-    with open(path, "w", encoding="utf-8") as f:
-        json.dump(data, f, indent=2, ensure_ascii=False)
+def list_images(folder: Path) -> list[Path]:
+    return sorted(
+        p for p in folder.iterdir()
+        if p.is_file() and p.suffix.lower() in SUPPORTED_EXTENSIONS and not p.name.startswith("_")
+    )
 
 
-def run_stage1(batch_label: str, messages_file: str, batch_dir: Path) -> list[dict]:
-    console.rule("[bold cyan]Stage 1 — Ingest[/bold cyan]")
-    raw_text = Path(messages_file).read_text(encoding="utf-8")
-    console.print("Parsing WhatsApp message with Claude...")
-    jobs = stage1_ingest.parse_whatsapp_message(raw_text)
-    jobs = hitl.checkpoint_job_list(jobs)
-    save_sidecar(batch_dir, "jobs.json", jobs)
-    console.print(f"[green]Stage 1 complete. {len(jobs)} job(s). Saved to jobs.json[/green]")
-    return jobs
+def checkpoint_pre_upload(projects_ready: list[dict]) -> bool:
+    """Show a summary table and ask for confirmation before writing to Wix."""
+    console.print("\n[bold cyan]── Upload preview ──[/bold cyan]")
 
+    table = Table(show_header=True, header_style="bold magenta")
+    table.add_column("#", style="dim", width=3)
+    table.add_column("Quarter folder", min_width=18)
+    table.add_column("Project folder", min_width=35)
+    table.add_column("Images", justify="right", width=7)
+    table.add_column("Local path")
 
-def run_stage2(batch_label: str, batch_dir: Path, jobs: list[dict]) -> dict[str, str]:
-    console.rule("[bold cyan]Stage 2 — Fetch[/bold cyan]")
-    folder_map = stage2_fetch.fetch_all_jobs(jobs, batch_label, DATA_ROOT)
-    serialisable = {addr: str(p) for addr, p in folder_map.items()}
-    save_sidecar(batch_dir, "folders.json", serialisable)
-    console.print(f"[green]Stage 2 complete. {len(folder_map)} folder(s) downloaded.[/green]")
-    return serialisable
-
-
-def run_stage3(batch_dir: Path, folder_map: dict[str, str], jobs: list[dict]) -> None:
-    console.rule("[bold cyan]Stage 3 — Filter[/bold cyan]")
-    for job in jobs:
-        if job.get("type") != "new_project" or not job.get("drive_link"):
-            continue
-        folder_str = folder_map.get(job["address"])
-        if not folder_str:
-            console.print(f"[yellow]No folder found for {job['address']} — skipping filter[/yellow]")
-            continue
-        folder = Path(folder_str)
-        _, flagged = stage3_filter.filter_folder(folder)
-        to_move = hitl.checkpoint_filter_results(flagged)
-        stage3_filter.apply_filter_decisions(folder, to_move)
-    console.print("[green]Stage 3 complete.[/green]")
-
-
-def run_stage5(folder_map: dict[str, str], jobs: list[dict]) -> None:
-    console.rule("[bold cyan]Stage 5 — Cover image[/bold cyan]")
-    for job in jobs:
-        if job.get("type") != "new_project" or not job.get("drive_link"):
-            continue
-        folder_str = folder_map.get(job["address"])
-        if not folder_str:
-            continue
-        folder = Path(folder_str)
-        candidates = stage5_cover.rank_cover_candidates(folder)
-        chosen = hitl.checkpoint_cover_image(candidates)
-        stage5_cover.set_cover_image(folder, chosen)
-    console.print("[green]Stage 5 complete.[/green]")
-
-
-def run_stage4(folder_map: dict[str, str], jobs: list[dict]) -> None:
-    console.rule("[bold cyan]Stage 4 — Process[/bold cyan]")
-    for job in jobs:
-        if job.get("type") != "new_project" or not job.get("drive_link"):
-            continue
-        folder_str = folder_map.get(job["address"])
-        if not folder_str:
-            continue
-        stage4_process.process_folder(folder_str, job["house_type"], job["address"])
-    console.print("[green]Stage 4 complete.[/green]")
-
-
-def run_stage6(folder_map: dict[str, str], jobs: list[dict]) -> None:
-    console.rule("[bold cyan]Stage 6 — Upload[/bold cyan]")
-    for job in jobs:
-        if job.get("type") != "new_project" or not job.get("drive_link"):
-            continue
-        folder_str = folder_map.get(job["address"])
-        if not folder_str:
-            continue
-        folder = Path(folder_str)
-        hitl.checkpoint_pre_upload(
-            house_type=job["house_type"],
-            address=job["address"],
-            image_paths=sorted(str(p) for p in folder.iterdir() if p.suffix.lower() in {".jpg", ".jpeg", ".png"} and not p.name.startswith("_")),
-            collection_id=stage6_upload.COLLECTION_IDS.get(job["house_type"], "(not configured)"),
+    for i, p in enumerate(projects_ready, 1):
+        table.add_row(
+            str(i),
+            p["parent"],
+            p["project-name"],
+            str(p["image_count"]),
+            str(p["local_folder"]),
         )
-        stage6_upload.upload_folder(folder, job["house_type"], job["address"])
-    console.print("[green]Stage 6 complete. All images uploaded to Wix.[/green]")
+
+    console.print(table)
+
+    answer = questionary.confirm(
+        "Upload these projects to Wix Media Manager?", default=True
+    ).ask()
+
+    if not answer:
+        console.print("[bold red]Aborted.[/bold red]")
+        return False
+    return True
 
 
 def main():
     parser = argparse.ArgumentParser(
-        description="Wix portfolio automation pipeline",
+        description=__doc__,
         formatter_class=argparse.RawDescriptionHelpFormatter,
-        epilog=__doc__,
     )
-    parser.add_argument("--batch", required=True, help="Batch label, e.g. \"Q2'26 Updates\"")
-    parser.add_argument("--messages", help="Path to WhatsApp message .txt file (required for stage 1)")
-    parser.add_argument(
-        "--start-from",
-        type=int,
-        default=1,
-        metavar="N",
-        choices=range(1, 7),
-        help="Resume from stage N (1–6). Earlier stage sidecars must exist.",
-    )
+    parser.add_argument("--input", required=True, metavar="FILE",
+                        help="Path to projects JSON file")
+    parser.add_argument("--dry-run", action="store_true",
+                        help="Show what would be uploaded without writing to Wix")
     args = parser.parse_args()
 
-    batch_label = args.batch
-    start_from = args.start_from
-    batch_dir = Path(DATA_ROOT) / batch_label / "_pipeline"
+    console.print("\n[bold]Wix Portfolio Automation[/bold]\n")
 
-    console.print(f"\n[bold]Wix Portfolio Automation[/bold]  batch=[cyan]{batch_label}[/cyan]  start-from=[cyan]{start_from}[/cyan]\n")
+    projects = load_projects(args.input)
 
-    # ── Stage 1 ───────────────────────────────────────────────────────────────
-    if start_from <= 1:
-        if not args.messages:
-            console.print("[bold red]--messages is required when starting from stage 1[/bold red]")
+    # Resolve and validate all local paths before touching Wix
+    projects_ready: list[dict] = []
+    any_error = False
+
+    for proj in projects:
+        raw_path = proj.get("upload-from", "")
+        parent   = proj.get("parent", "").strip()
+        name     = proj.get("project-name", "").strip()
+
+        if not parent or not name:
+            console.print(f"[red]Skipping project with missing 'parent' or 'project-name': {proj}[/red]")
+            any_error = True
+            continue
+
+        try:
+            local_folder = resolve_path(raw_path)
+        except FileNotFoundError as e:
+            console.print(f"[red]{e}[/red]")
+            any_error = True
+            continue
+
+        images = list_images(local_folder)
+        if not images:
+            console.print(f"[yellow]Warning: no images found in {local_folder} — skipping[/yellow]")
+            continue
+
+        projects_ready.append({
+            "parent":       parent,
+            "project-name": name,
+            "local_folder": local_folder,
+            "image_count":  len(images),
+        })
+
+    if any_error:
+        console.print("\n[bold red]Fix the errors above before proceeding.[/bold red]")
+        sys.exit(1)
+
+    if not projects_ready:
+        console.print("[bold red]No valid projects to upload.[/bold red]")
+        sys.exit(1)
+
+    if args.dry_run:
+        console.print("\n[bold yellow]Dry run — no uploads will happen.[/bold yellow]")
+        for p in projects_ready:
+            console.print(f"  {p['parent']} / {p['project-name']}  ({p['image_count']} images)  ← {p['local_folder']}")
+        sys.exit(0)
+
+    if not checkpoint_pre_upload(projects_ready):
+        sys.exit(0)
+
+    # Upload each project
+    total_uploaded = 0
+    total_skipped = 0
+    for proj in projects_ready:
+        try:
+            results = stage6_upload.upload_project(
+                local_folder=proj["local_folder"],
+                quarter_name=proj["parent"],
+                project_name=proj["project-name"],
+            )
+            if results:
+                total_uploaded += len(results)
+            else:
+                total_skipped += 1
+        except Exception as e:
+            console.print(f"[bold red]Error uploading '{proj['project-name']}': {e}[/bold red]")
             sys.exit(1)
-        jobs = run_stage1(batch_label, args.messages, batch_dir)
-    else:
-        jobs = load_sidecar(batch_dir, "jobs.json")
 
-    # ── Stage 2 ───────────────────────────────────────────────────────────────
-    if start_from <= 2:
-        folder_map = run_stage2(batch_label, batch_dir, jobs)
-    else:
-        folder_map = load_sidecar(batch_dir, "folders.json")
-
-    # ── Stage 3 ───────────────────────────────────────────────────────────────
-    if start_from <= 3:
-        run_stage3(batch_dir, folder_map, jobs)
-
-    # ── Stage 5 (cover) runs BEFORE stage 4 (rename) ─────────────────────────
-    if start_from <= 5:
-        run_stage5(folder_map, jobs)
-
-    # ── Stage 4 ───────────────────────────────────────────────────────────────
-    if start_from <= 4:
-        run_stage4(folder_map, jobs)
-
-    # ── Stage 6 ───────────────────────────────────────────────────────────────
-    if start_from <= 6:
-        run_stage6(folder_map, jobs)
-
-    console.print("\n[bold green]Pipeline complete.[/bold green]")
+    parts = []
+    if total_uploaded:
+        parts.append(f"{total_uploaded} image(s) uploaded")
+    if total_skipped:
+        parts.append(f"{total_skipped} project(s) skipped (already exist)")
+    console.print(f"\n[bold green]Done. {', '.join(parts) if parts else 'Nothing to do.'}[/bold green]")
 
 
 if __name__ == "__main__":

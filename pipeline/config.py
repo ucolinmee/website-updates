@@ -16,17 +16,92 @@ ANTHROPIC_MODEL: str = "claude-sonnet-4-6"
 
 # ── Wix ───────────────────────────────────────────────────────────────────────
 WIX_API_KEY: str = os.environ.get("WIX_API_KEY", "")
-WIX_SITE_ID: str = os.environ.get("WIX_SITE_ID", "")
+WIX_SITE_ID: str = os.environ.get("JESIGNS_SITE_ID", "")
 WIX_ACCOUNT_ID: str = os.environ.get("WIX_ACCOUNT_ID", "")
 
-# Map house-type label (as it will appear in Wix title field) → Wix collection ID.
-# Run smoke_test_wix.py to discover IDs, then fill these in.
+# Wix collection IDs (id field from the Data Collections API).
+# These are the raw collection IDs discovered by smoke_test_wix.py.
 COLLECTION_IDS: dict[str, str] = {
-    # "5 Room BTO": "xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx",
-    # "5 Room Resale": "xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx",
-    # "4 Room BTO": "xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx",
-    # "Resale EM": "xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx",
+    "2-Room": "2-Room",
+    "3-Room": "3-Room",
+    "3 Gen": "3Gen",
+    "4-Room": "4-Room",
+    "5 Rooms": "5Rooms",
+    "Condo, Landed, Commercial": "CondoLandedCommercial",
+    "Executive Apartment": "ExecutiveApartment",
+    "Executive Maisonette": "ExecutiveApartmentMaisonette",
+    "Jumbo": "Jumbo",
 }
+
+# Maps the full house-type string from WhatsApp (used as the Wix item title)
+# to the corresponding Wix collection ID key above.
+# Add rows here as new phrasing appears in client messages.
+HOUSE_TYPE_TO_COLLECTION: dict[str, str] = {
+    # 2-Room
+    "2 Room BTO":       "2-Room",
+    "2 Room Resale":    "2-Room",
+    "2-Room BTO":       "2-Room",
+    "2-Room Resale":    "2-Room",
+    # 3-Room
+    "3 Room BTO":       "3-Room",
+    "3 Room Resale":    "3-Room",
+    "3-Room BTO":       "3-Room",
+    "3-Room Resale":    "3-Room",
+    # 3-Gen
+    "3 Gen":            "3 Gen",
+    "3Gen":             "3 Gen",
+    "3-Gen":            "3 Gen",
+    # 4-Room
+    "4 Room BTO":       "4-Room",
+    "4 Room Resale":    "4-Room",
+    "4-Room BTO":       "4-Room",
+    "4-Room Resale":    "4-Room",
+    # 5-Room
+    "5 Room BTO":       "5 Rooms",
+    "5 Room Resale":    "5 Rooms",
+    "5-Room BTO":       "5 Rooms",
+    "5-Room Resale":    "5 Rooms",
+    "5 Rooms":          "5 Rooms",
+    # Executive Apartment
+    "Executive Apartment": "Executive Apartment",
+    "EA":                  "Executive Apartment",
+    # Executive Maisonette
+    "Executive Maisonette": "Executive Maisonette",
+    "Resale EM":            "Executive Maisonette",
+    "EM":                   "Executive Maisonette",
+    # Jumbo
+    "Jumbo":            "Jumbo",
+    "Jumbo Flat":       "Jumbo",
+    # Condo / Landed / Commercial
+    "Condo":            "Condo, Landed, Commercial",
+    "Landed":           "Condo, Landed, Commercial",
+    "Commercial":       "Condo, Landed, Commercial",
+    "Condo, Landed, Commercial": "Condo, Landed, Commercial",
+}
+
+
+def get_collection_id(house_type: str) -> str:
+    """
+    Look up the Wix collection ID for a given house_type string.
+    Tries exact match first, then case-insensitive match.
+    Raises KeyError with a helpful message if no match found.
+    """
+    if house_type in HOUSE_TYPE_TO_COLLECTION:
+        key = HOUSE_TYPE_TO_COLLECTION[house_type]
+        return COLLECTION_IDS[key]
+
+    # Case-insensitive fallback
+    lower = house_type.lower()
+    for k, v in HOUSE_TYPE_TO_COLLECTION.items():
+        if k.lower() == lower:
+            return COLLECTION_IDS[v]
+
+    known = ", ".join(f'"{k}"' for k in HOUSE_TYPE_TO_COLLECTION)
+    raise KeyError(
+        f"No collection mapping for house_type '{house_type}'. "
+        f"Add it to HOUSE_TYPE_TO_COLLECTION in pipeline/config.py. "
+        f"Known types: {known}"
+    )
 
 # ── Image processing ──────────────────────────────────────────────────────────
 
@@ -66,5 +141,5 @@ COVER_CANDIDATE_COUNT: int = 10
 # Seconds between image uploads to stay under rate limits.
 UPLOAD_RATE_LIMIT_SLEEP: float = 0.1
 
-WIX_UPLOAD_URL_ENDPOINT = "https://www.wixapis.com/site-media/v1/files/upload/url"
-WIX_DATA_ITEMS_ENDPOINT = "https://www.wixapis.com/wix-data/v2/items"
+WIX_UPLOAD_URL_ENDPOINT = "https://www.wixapis.com/site-media/v1/files/generate-upload-url"
+WIX_FOLDERS_ENDPOINT = "https://www.wixapis.com/site-media/v1/folders"
