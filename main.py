@@ -82,6 +82,10 @@ def main():
                         help="Path to batch JSON file (same file used by download.py)")
     parser.add_argument("--dry-run", action="store_true",
                         help="Show what would happen without writing to Wix")
+    parser.add_argument("--skip-processing", action="store_true",
+                        help="Skip image compression and rename (use if already processed)")
+    parser.add_argument("--skip-upload", action="store_true",
+                        help="Skip Wix upload and collection insert (process images only)")
     args = parser.parse_args()
 
     console.print("\n[bold]Wix Portfolio Automation — Process & Upload[/bold]\n")
@@ -135,10 +139,23 @@ def main():
         sys.exit(0)
 
     # ── Phase 1: Process images ────────────────────────────────────────────────
-    console.print("[bold cyan]── Phase 1: Processing images ──[/bold cyan]")
-    for proj in projects_ready:
-        final_paths = stage2_process.process_folder(proj["local_folder"], proj["name"])
-        proj["image_count"] = len(final_paths)
+    if args.skip_processing:
+        console.print("[bold cyan]── Phase 1: Processing skipped (--skip-processing) ──[/bold cyan]")
+        for proj in projects_ready:
+            images = [p for p in proj["local_folder"].iterdir()
+                      if p.is_file() and p.suffix.lower() in {".jpg", ".jpeg", ".png", ".webp", ".heic"}
+                      and not p.name.startswith("_")]
+            proj["image_count"] = len(images)
+    else:
+        console.print("[bold cyan]── Phase 1: Processing images ──[/bold cyan]")
+        for proj in projects_ready:
+            final_paths = stage2_process.process_folder(proj["local_folder"], proj["name"])
+            proj["image_count"] = len(final_paths)
+
+    # ── Skip upload ───────────────────────────────────────────────────────────
+    if args.skip_upload:
+        console.print("[bold green]Processing complete. Upload skipped (--skip-upload).[/bold green]")
+        sys.exit(0)
 
     # ── Dry-run preview ────────────────────────────────────────────────────────
     if args.dry_run:
@@ -182,6 +199,7 @@ def main():
     total_uploaded = 0
     total_inserted = 0
     total_skipped = 0
+    failed: list[str] = []
 
     for proj in projects_ready:
         try:
@@ -190,20 +208,27 @@ def main():
                 quarter_name=wix_parent,
                 project_name=proj["name"],
             )
-            if results:
-                total_uploaded += len(results)
-                item = stage3_upload.insert_collection_item(
-                    collection_id=proj["collection_id"],
-                    project_name=proj["name"],
-                    file_results=results,
-                )
-                if item:
-                    total_inserted += 1
-            else:
-                total_skipped += 1
         except Exception as e:
-            console.print(f"[bold red]Error on '{proj['name']}': {e}[/bold red]")
-            sys.exit(1)
+            console.print(f"[bold red]Upload failed for '{proj['name']}': {e}[/bold red]")
+            failed.append(proj["name"])
+            continue
+
+        if not results:
+            total_skipped += 1
+            continue
+
+        total_uploaded += len(results)
+        try:
+            item = stage3_upload.insert_collection_item(
+                collection_id=proj["collection_id"],
+                project_name=proj["name"],
+                file_results=results,
+            )
+            if item:
+                total_inserted += 1
+        except Exception as e:
+            console.print(f"[bold red]Collection insert failed for '{proj['name']}': {e}[/bold red]")
+            failed.append(proj["name"])
 
     parts = []
     if total_uploaded:
@@ -212,7 +237,17 @@ def main():
         parts.append(f"{total_inserted} collection item(s) created")
     if total_skipped:
         parts.append(f"{total_skipped} project(s) skipped (already exist in Wix)")
-    console.print(f"\n[bold green]Done. {', '.join(parts) if parts else 'Nothing to do.'}[/bold green]")
+    if failed:
+        parts.append(f"{len(failed)} project(s) failed")
+
+    colour = "red" if failed else "green"
+    console.print(f"\n[bold {colour}]Done. {', '.join(parts) if parts else 'Nothing to do.'}[/bold {colour}]")
+
+    if failed:
+        console.print("\n[bold red]Failed projects:[/bold red]")
+        for name in failed:
+            console.print(f"  [red]• {name}[/red]")
+        sys.exit(1)
 
 
 if __name__ == "__main__":

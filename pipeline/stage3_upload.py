@@ -202,7 +202,7 @@ def upload_project(
 
 # ── Collection insert ─────────────────────────────────────────────────────────
 
-def _build_gallery_items(file_results: list[dict]) -> list[dict]:
+def _build_gallery_items(file_results: list[dict], title: str = "", description: str = "") -> list[dict]:
     """Build gallery items in wix:image:// format with dimensions for MEDIA_GALLERY fields."""
     items = []
     for r in sorted(file_results, key=lambda x: x["filename"]):
@@ -218,8 +218,8 @@ def _build_gallery_items(file_results: list[dict]) -> list[dict]:
             items.append({
                 "type": "image",
                 "src": src,
-                "title": "Test Title",
-                "description": "Test Description",
+                "title": title,
+                "description": description,
             })
     return items
 
@@ -250,12 +250,16 @@ def insert_collection_item(
     Skips if an item with the same title already exists (idempotent).
     Returns the inserted dataItem dict, or {} if skipped.
     """
+    parts = project_name.split(" - ", maxsplit=1)
+    img_title       = parts[0].strip()
+    img_description = parts[1].strip() if len(parts) > 1 else ""
+
     existing = _find_collection_item(collection_id, project_name)
     if existing:
         console.print(f"  [yellow]Collection item already exists — skipping ({existing})[/yellow]")
         return {}
 
-    gallery = _build_gallery_items(file_results)
+    gallery = _build_gallery_items(file_results, title=img_title, description=img_description)
 
     r = requests.post(
         WIX_DATA_ITEMS_ENDPOINT,
