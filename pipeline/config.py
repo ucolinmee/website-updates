@@ -120,6 +120,12 @@ GOOGLE_CREDENTIALS_JSON: str = os.environ.get("GOOGLE_CREDENTIALS_JSON", "creden
 # OAuth token is cached here after first login.
 GOOGLE_TOKEN_JSON: str = "token.json"
 GOOGLE_SCOPES: list[str] = ["https://www.googleapis.com/auth/drive.readonly"]
+# Subfolder name inside each client Drive folder that contains the watermarked images.
+DRIVE_EDITED_SUBFOLDER: str = "Edited with Logo"
+
+# ── Focal Collective ──────────────────────────────────────────────────────────
+# Any valid email — Pixieset uses it for download tracking only.
+FOCAL_DOWNLOAD_EMAIL: str = os.environ.get("FOCAL_DOWNLOAD_EMAIL", "")
 
 # ── Deduplication ─────────────────────────────────────────────────────────────
 

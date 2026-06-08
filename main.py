@@ -32,34 +32,12 @@ import questionary
 
 from pipeline import stage6_upload
 from pipeline.config import get_collection_id
+from pipeline.utils import resolve_path
 
 console = Console()
 
 SUPPORTED_EXTENSIONS = {".jpg", ".jpeg", ".png", ".heic", ".webp"}
 
-
-def resolve_path(raw: str) -> Path:
-    """
-    Resolve a local path that may be a Windows path (C:/...) or POSIX path.
-    When running under WSL, converts C:/... to /mnt/c/... automatically.
-    """
-    p = Path(raw)
-    if p.exists():
-        return p
-
-    # Convert Windows drive path to WSL mount path
-    if len(raw) >= 3 and raw[1] == ":" and raw[2] in ("/", "\\"):
-        drive = raw[0].lower()
-        rest = raw[3:].replace("\\", "/")
-        wsl = Path(f"/mnt/{drive}/{rest}")
-        if wsl.exists():
-            return wsl
-
-    raise FileNotFoundError(
-        f"upload-from path not found: {raw!r}\n"
-        f"  Tried: {p}\n"
-        f"  If running under WSL, ensure the Windows drive is mounted at /mnt/<drive>/"
-    )
 
 
 def load_projects(input_path: str) -> list[dict]:

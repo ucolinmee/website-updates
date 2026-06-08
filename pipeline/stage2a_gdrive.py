@@ -20,6 +20,7 @@ from rich.console import Console
 from rich.progress import Progress, SpinnerColumn, TextColumn, BarColumn, TaskProgressColumn
 
 from pipeline.config import (
+    DRIVE_EDITED_SUBFOLDER,
     GOOGLE_CREDENTIALS_JSON,
     GOOGLE_TOKEN_JSON,
     GOOGLE_SCOPES,
@@ -48,7 +49,7 @@ def _get_drive_service():
             creds.refresh(Request())
         else:
             flow = InstalledAppFlow.from_client_secrets_file(GOOGLE_CREDENTIALS_JSON, GOOGLE_SCOPES)
-            creds = flow.run_local_server(port=0)
+            creds = flow.run_local_server(port=0, open_browser=False)
         with open(GOOGLE_TOKEN_JSON, "w") as token:
             token.write(creds.to_json())
 
@@ -108,6 +109,91 @@ def _download_file(service, file_id: str, dest_path: Path) -> None:
         done = False
         while not done:
             _, done = downloader.next_chunk()
+
+
+def _find_subfolder(service, parent_folder_id: str, name: str) -> str | None:
+    """Return the Drive folder ID of an immediate child matching `name` (case-insensitive)."""
+    resp = (
+        service.files()
+        .list(
+            q=(
+                f"'{parent_folder_id}' in parents"
+                " and mimeType='application/vnd.google-apps.folder'"
+                " and trashed=false"
+            ),
+            fields="files(id, name)",
+            pageSize=50,
+        )
+        .execute()
+    )
+    for f in resp.get("files", []):
+        if f["name"].lower() == name.lower():
+            return f["id"]
+    return None
+
+
+def download_from_spec(spec: dict, dest_parent: Path) -> list[Path]:
+    """
+    Download images from the 'Edited with Logo' subfolder of a shared Drive folder.
+
+    spec:        one item from the downloads array {name, type, link}
+    dest_parent: resolved local parent directory (the 'parent' field from the JSON)
+
+    Returns list of newly downloaded file Paths (already-present files are skipped).
+    """
+    service = _get_drive_service()
+
+    folder_id = _extract_folder_id(spec["link"])
+
+    target_id = _find_subfolder(service, folder_id, DRIVE_EDITED_SUBFOLDER)
+    if not target_id:
+        raise FileNotFoundError(
+            f"No subfolder named '{DRIVE_EDITED_SUBFOLDER}' found in the Drive folder for "
+            f"'{spec['name']}'. Check the link or the folder contents."
+        )
+
+    images = _list_images_in_folder(service, target_id)
+    if not images:
+        raise FileNotFoundError(
+            f"No images found in '{DRIVE_EDITED_SUBFOLDER}' for '{spec['name']}'."
+        )
+
+    dest_dir = dest_parent / spec["name"]
+    dest_dir.mkdir(parents=True, exist_ok=True)
+
+    console.print(f"\n[bold]Downloading:[/bold] {spec['name']}")
+    console.print(f"  Drive source : {spec['link']}")
+    console.print(f"  Subfolder    : {DRIVE_EDITED_SUBFOLDER}")
+    console.print(f"  Destination  : {dest_dir}")
+    console.print(f"  Images found : {len(images)}")
+
+    downloaded: list[Path] = []
+
+    with Progress(
+        SpinnerColumn(),
+        TextColumn("[progress.description]{task.description}"),
+        BarColumn(),
+        TaskProgressColumn(),
+        console=console,
+    ) as progress:
+        task = progress.add_task(f"Downloading {len(images)} image(s)...", total=len(images))
+        skipped = 0
+
+        for img in images:
+            dest_file = dest_dir / img["name"]
+            if dest_file.exists():
+                skipped += 1
+                progress.advance(task)
+                continue
+            _download_file(service, img["id"], dest_file)
+            downloaded.append(dest_file)
+            progress.advance(task)
+
+    console.print(
+        f"  [green]Done. {len(downloaded)} downloaded[/green]"
+        + (f"  [dim]{skipped} skipped (already present)[/dim]" if skipped else "")
+    )
+    return downloaded
 
 
 def fetch_job(job: Job, batch_label: str, data_root: str = "data") -> Path:
