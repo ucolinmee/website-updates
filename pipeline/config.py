@@ -10,10 +10,6 @@ from dotenv import load_dotenv
 
 load_dotenv()
 
-# ── Anthropic ─────────────────────────────────────────────────────────────────
-ANTHROPIC_API_KEY: str = os.environ.get("ANTHROPIC_API_KEY", "")
-ANTHROPIC_MODEL: str = "claude-sonnet-4-6"
-
 # ── Wix ───────────────────────────────────────────────────────────────────────
 WIX_API_KEY: str = os.environ.get("WIX_API_KEY", "")
 WIX_SITE_ID: str = os.environ.get("JESIGNS_SITE_ID", "")
@@ -126,21 +122,6 @@ DRIVE_EDITED_SUBFOLDER: str = "Edited with Logo"
 # ── Focal Collective ──────────────────────────────────────────────────────────
 # Any valid email — Pixieset uses it for download tracking only.
 FOCAL_DOWNLOAD_EMAIL: str = os.environ.get("FOCAL_DOWNLOAD_EMAIL", "")
-
-# ── Deduplication ─────────────────────────────────────────────────────────────
-
-# Perceptual hash hamming distance threshold — pairs at or below this are duplicates.
-DEDUP_HASH_THRESHOLD: int = 8
-
-# ── Vision filtering ─────────────────────────────────────────────────────────
-
-# Max images per Claude vision batch call.
-FILTER_BATCH_SIZE: int = 20
-
-# ── Cover image selection ─────────────────────────────────────────────────────
-
-# Number of images sent to Claude for cover ranking.
-COVER_CANDIDATE_COUNT: int = 10
 
 # ── Wix upload ────────────────────────────────────────────────────────────────
 

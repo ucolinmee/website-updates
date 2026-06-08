@@ -5,27 +5,30 @@ Usage:
     python download.py --input batch.json
     python download.py --input batch.json --dry-run   # preview without downloading
 
-Input JSON format:
+Input JSON format (same file used by main.py):
     {
-      "parent": "C:/Users/Colin/Downloads/Q2'26 Updates",
+      "parent":     "C:/Users/Colin/Downloads/Q2'26 Updates",
+      "wix-parent": "Q2 2026",
       "downloads": [
         {
-          "name":  "5 Room Resale - 123 Abc Street",
-          "type":  "g-drive",
-          "link":  "https://drive.google.com/drive/folders/..."
+          "name":       "5 Room Resale - 123 Abc Street",
+          "house-type": "5 Room Resale",
+          "type":       "g-drive",
+          "link":       "https://drive.google.com/drive/folders/..."
         },
         {
-          "name":  "Resale EM - 456 Sengkang Road",
-          "type":  "focal",
-          "link":  "https://focalcollective.pixieset.com/...",
-          "pin":   1234
+          "name":       "Resale EM - 456 Sengkang Road",
+          "house-type": "Executive Maisonette",
+          "type":       "focal",
+          "link":       "https://focalcollective.pixieset.com/...",
+          "pin":        1234
         }
       ]
     }
 
 Supported types:
     g-drive   Google Drive folder (downloads from the 'Edited with Logo' subfolder)
-    focal     Focal Collective gallery (not yet implemented — skipped with a notice)
+    focal     Focal Collective gallery (Playwright + stealth, requires FOCAL_DOWNLOAD_EMAIL in .env)
 
 Downloaded files are placed in:
     <parent>/<name>/
@@ -40,7 +43,7 @@ import questionary
 from rich.console import Console
 from rich.table import Table
 
-from pipeline import stage2a_gdrive
+from pipeline import stage1a_gdrive
 from pipeline.utils import resolve_path
 
 console = Console()
@@ -175,17 +178,18 @@ def main():
 
     total_downloaded = 0
     total_skipped = 0
+    failed: list[str] = []
 
     for item in items_ready:
         try:
             if item["type"] == "g-drive":
-                new_files = stage2a_gdrive.download_from_spec(
+                new_files = stage1a_gdrive.download_from_spec(
                     spec={"name": item["name"], "type": item["type"], "link": item["link"]},
                     dest_parent=parent,
                 )
             elif item["type"] == "focal":
-                from pipeline import stage2b_focal
-                new_files = stage2b_focal.download_from_focal(
+                from pipeline import stage1b_focal
+                new_files = stage1b_focal.download_from_focal(
                     spec={"name": item["name"], "link": item["link"], "pin": item["pin"]},
                     dest_parent=parent,
                 )
@@ -199,14 +203,24 @@ def main():
                 total_skipped += 1
         except Exception as e:
             console.print(f"[bold red]Error downloading '{item['name']}': {e}[/bold red]")
-            sys.exit(1)
+            failed.append(item["name"])
 
     parts = []
     if total_downloaded:
         parts.append(f"{total_downloaded} image(s) downloaded")
     if total_skipped:
         parts.append(f"{total_skipped} project(s) already fully downloaded")
-    console.print(f"\n[bold green]Done. {', '.join(parts) if parts else 'Nothing new to download.'}[/bold green]")
+    if failed:
+        parts.append(f"{len(failed)} project(s) failed")
+
+    colour = "red" if failed else "green"
+    console.print(f"\n[bold {colour}]Done. {', '.join(parts) if parts else 'Nothing new to download.'}[/bold {colour}]")
+
+    if failed:
+        console.print("\n[bold red]Failed projects:[/bold red]")
+        for name in failed:
+            console.print(f"  [red]• {name}[/red]")
+        sys.exit(1)
 
 
 if __name__ == "__main__":

@@ -1,5 +1,5 @@
 """
-Stage 6 — Wix Media Manager folder-based upload.
+Stage 3 — Wix Media Manager folder-based upload.
 
 Flow per project:
   1. Find or create quarter folder in Media Manager root (e.g. "NEW Q2 2026")

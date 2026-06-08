@@ -1,5 +1,5 @@
 """
-Stage 4 — Image processing: compress + sequential rename.
+Stage 2 — Image processing: compress + sequential rename.
 
 Refactored from existing/main.py with the following fixes:
   - Threshold bug fixed: 250 * 1024 bytes (was 25000 * 1024 = ~25 MB)
@@ -28,13 +28,6 @@ from pipeline.config import (
 console = Console()
 
 SUPPORTED_EXTENSIONS = {".jpg", ".jpeg", ".png"}
-
-
-def _make_prefix(house_type: str, address: str) -> str:
-    """Build the filename prefix, e.g. '5 Room Resale-412 Serangoon'."""
-    address_short = address.split(",")[0].strip()
-    raw = f"{house_type}-{address_short}"
-    return re.sub(r'[<>:"/\\|?*]', "", raw)
 
 
 def _list_images(folder: Path) -> list[Path]:
@@ -83,20 +76,17 @@ def _compress_if_needed(path: Path) -> None:
         path.unlink()
 
 
-def process_folder(folder_path: str | Path, house_type: str, address: str) -> list[Path]:
+def process_folder(folder_path: str | Path, project_name: str) -> list[Path]:
     """
     Compress and sequentially rename all images in a folder.
 
-    If a file named start1.* exists in the folder (placed by Stage 5),
-    it becomes <prefix>-000 and all other images follow sequentially.
-
+    If a file named start1.* exists, it becomes <prefix>-000 and all others follow.
     Returns the list of final renamed file paths in order.
     """
     folder = Path(folder_path)
-    prefix = _make_prefix(house_type, address)
+    prefix = re.sub(r'[<>:"/\\|?*]', "", project_name)
 
     console.print(f"\n[bold]Processing:[/bold] {folder.name}")
-    console.print(f"  Prefix: {prefix}")
 
     _normalize_single_digit_names(folder)
 

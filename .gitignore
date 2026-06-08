@@ -1,7 +1,7 @@
 .env
-credentials.json
 .venv
 **/__pycache__/
 *.py[cod]
 .claude
-token.json
+*.json
+batch

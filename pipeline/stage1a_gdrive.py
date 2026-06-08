@@ -25,8 +25,6 @@ from pipeline.config import (
     GOOGLE_TOKEN_JSON,
     GOOGLE_SCOPES,
 )
-from pipeline.stage1_ingest import Job
-
 console = Console()
 
 IMAGE_MIME_TYPES = {
@@ -196,63 +194,3 @@ def download_from_spec(spec: dict, dest_parent: Path) -> list[Path]:
     return downloaded
 
 
-def fetch_job(job: Job, batch_label: str, data_root: str = "data") -> Path:
-    """
-    Download all images for a single job from Google Drive.
-    Returns the local folder path where images were saved.
-    """
-    if not job.get("drive_link"):
-        raise ValueError(f"Job has no drive_link: {job}")
-
-    safe_house_type = re.sub(r'[<>:"/\\|?*]', "", job["house_type"])
-    safe_address = re.sub(r'[<>:"/\\|?*]', "", job["address"])
-    folder_name = f"{safe_house_type} - {safe_address}"
-    local_folder = Path(data_root) / batch_label / folder_name
-    local_folder.mkdir(parents=True, exist_ok=True)
-
-    console.print(f"\n[bold]Fetching:[/bold] {folder_name}")
-
-    service = _get_drive_service()
-    folder_id = _extract_folder_id(job["drive_link"])
-    files = _list_images_in_folder(service, folder_id)
-
-    console.print(f"  Found {len(files)} image(s) in Drive folder")
-
-    with Progress(
-        SpinnerColumn(),
-        TextColumn("[progress.description]{task.description}"),
-        BarColumn(),
-        TaskProgressColumn(),
-        console=console,
-    ) as progress:
-        task = progress.add_task("Downloading...", total=len(files))
-        downloaded = 0
-        skipped = 0
-
-        for f in files:
-            dest = local_folder / f["name"]
-            if dest.exists():
-                skipped += 1
-                progress.advance(task)
-                continue
-            _download_file(service, f["id"], dest)
-            downloaded += 1
-            progress.advance(task)
-
-    console.print(f"  [green]Downloaded: {downloaded}[/green]  [dim]Skipped (already present): {skipped}[/dim]")
-    return local_folder
-
-
-def fetch_all_jobs(jobs: list[Job], batch_label: str, data_root: str = "data") -> dict[str, Path]:
-    """
-    Download images for all new_project jobs that have a drive_link.
-    Returns mapping of job address → local folder path.
-    """
-    result: dict[str, Path] = {}
-    for job in jobs:
-        if job.get("type") != "new_project" or not job.get("drive_link"):
-            console.print(f"[dim]Skipping non-project or linkless job: {job.get('house_type', '')} {job.get('address', '')}[/dim]")
-            continue
-        local_folder = fetch_job(job, batch_label, data_root)
-        result[job["address"]] = local_folder
-    return result
