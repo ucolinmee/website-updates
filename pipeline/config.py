@@ -70,6 +70,7 @@ HOUSE_TYPE_TO_COLLECTION: dict[str, str] = {
     "Jumbo Flat":       "Jumbo",
     # Condo / Landed / Commercial
     "Condo":            "Condo, Landed, Commercial",
+    "Condominium":      "Condo, Landed, Commercial",
     "Landed":           "Condo, Landed, Commercial",
     "Commercial":       "Condo, Landed, Commercial",
     "Condo, Landed, Commercial": "Condo, Landed, Commercial",

@@ -50,7 +50,7 @@ Copy `batch/adhoc.json` as a reference. Save it as e.g. `batch/q3_26.json`:
 ### 2. Download images
 
 ```bash
-python download.py --input batch/q3_26.json
+python3 download.py --input batch/adhoc.json
 ```
 
 - Manually review the downloaded folders in `C:/Users/Colin/Downloads/Q3'26 Updates/`
@@ -60,7 +60,7 @@ python download.py --input batch/q3_26.json
 ### 3. Process and upload to Wix
 
 ```bash
-python main.py --input batch/q3_26.json
+python3 main.py --input batch/adhoc.json
 ```
 
 Confirm the preview table when prompted. Images are compressed, renamed, uploaded to Wix Media Manager, and added to the CMS collection.
@@ -71,10 +71,37 @@ Confirm the preview table when prompted. Images are compressed, renamed, uploade
 
 | Command | What it does |
 |---|---|
-| `python download.py --input batch.json --dry-run` | Preview downloads without fetching |
-| `python main.py --input batch.json --dry-run` | Preview processing + upload without writing |
-| `python main.py --input batch.json --skip-processing` | Skip compress/rename, go straight to upload |
-| `python main.py --input batch.json --skip-upload` | Compress/rename only, don't touch Wix |
+| `python3 download.py --input batch.json --dry-run` | Preview downloads without fetching |
+| `python3 main.py --input batch.json --dry-run` | Preview processing + upload without writing |
+| `python3 main.py --input batch.json --skip-processing` | Skip compress/rename, go straight to upload |
+| `python3 main.py --input batch.json --skip-upload` | Compress/rename only, don't touch Wix |
+
+---
+
+## Troubleshooting
+
+### `invalid_grant: Bad Request` when downloading from Google Drive
+
+Google's OAuth refresh token has expired or been revoked. This commonly happens if the
+Google Cloud OAuth consent screen is still in **Testing** mode, where refresh tokens
+expire after 7 days.
+
+Fix:
+1. Delete `token.json` (keep `credentials.json` — that's the app's client ID/secret, still valid)
+2. Re-run `python3 download.py --input batch/<file>.json`
+3. A browser window will open — log in and re-consent. A new `token.json` is written automatically.
+
+If this keeps happening every ~week, the permanent fix is publishing the OAuth consent
+screen in Google Cloud Console so refresh tokens don't expire on a 7-day cycle.
+
+### Downloaded images are missing after a "successful" run
+
+If `"parent"` in the batch JSON points to a folder that doesn't exist yet (e.g. a new
+`... pt3` folder you haven't created), the download used to create it in the wrong place
+when run under WSL — as a literal folder relative to the repo root instead of on the real
+Windows drive. This is fixed as of `pipeline/utils.py`'s `resolve_or_create_path`, so new
+runs will create the destination correctly under `C:/Users/...`. If you ever see this
+again, check for a stray `C:` folder inside the repo root.
 
 ---
 

@@ -44,7 +44,7 @@ from rich.console import Console
 from rich.table import Table
 
 from pipeline import stage1a_gdrive
-from pipeline.utils import resolve_path
+from pipeline.utils import resolve_or_create_path
 
 console = Console()
 
@@ -67,12 +67,9 @@ def load_batch(input_path: str) -> tuple[Path, list[dict]]:
         console.print("[bold red]No downloads found in input JSON.[/bold red]")
         sys.exit(1)
 
-    try:
-        parent = resolve_path(raw_parent)
-    except FileNotFoundError:
-        # Parent doesn't exist yet — create it rather than aborting
-        parent = Path(raw_parent)
-        parent.mkdir(parents=True, exist_ok=True)
+    # Parent doesn't need to exist yet — resolve_or_create_path creates it,
+    # translating C:/... to /mnt/c/... under WSL so it lands on the real drive.
+    parent = resolve_or_create_path(raw_parent)
 
     return parent, downloads
 
