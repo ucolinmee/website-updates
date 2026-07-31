@@ -137,3 +137,4 @@ WIX_DATA_ITEMS_ENDPOINT = "https://www.wixapis.com/wix-data/v2/items"
 # Verify with: python smoke_test_wix.py --inspect-collection 5Rooms
 COLLECTION_TITLE_FIELD   = "title"    # key for the "Name" column
 COLLECTION_GALLERY_FIELD = "gallery"  # key for the gallery column
+COLLECTION_NAME_FIELD = "name"

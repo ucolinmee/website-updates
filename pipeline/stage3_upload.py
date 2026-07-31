@@ -24,6 +24,7 @@ from rich.progress import BarColumn, Progress, SpinnerColumn, TaskProgressColumn
 from pipeline.config import (
     COLLECTION_GALLERY_FIELD,
     COLLECTION_TITLE_FIELD,
+    COLLECTION_NAME_FIELD,
     UPLOAD_RATE_LIMIT_SLEEP,
     WIX_API_KEY,
     WIX_DATA_ITEMS_ENDPOINT,
@@ -270,6 +271,7 @@ def insert_collection_item(
                 "data": {
                     COLLECTION_TITLE_FIELD:   project_name,
                     COLLECTION_GALLERY_FIELD: gallery,
+                    COLLECTION_NAME_FIELD: project_name,
                 }
             },
         },
